@@ -411,7 +411,8 @@ static void sendTelemNow(uint32_t txHopSeq) {
 
   uint8_t raw[sizeof(TelemPacket)];
   memcpy(raw, &tp, sizeof(tp));
-  sealPacket(raw, TELEM_ENC_OFF, TELEM_ENC_LEN, TELEM_MIC_LEN, tp.session, tp.pktCtr, CRYPTO_DOMAIN_UL);
+  sealPacket(raw, TELEM_ENC_OFF, TELEM_ENC_LEN, TELEM_MIC_LEN, tp.session, tp.pktCtr,
+             CRYPTO_DOMAIN_UL, txHopSeq);
 
   const uint16_t hopHalf = selectHopHalf(txHopSeq, workFreqHalfMhz, fhssWidthMhz, afhActiveMask, syncFreqCnt);
   radio.standby();
@@ -639,7 +640,8 @@ void sendBindPacketNow() {
   pkt.pktCtr       = ++txPktCtr;
 
   memcpy(txRawBuf, &pkt, sizeof(pkt));
-  sealPacket(txRawBuf, BIND_ENC_OFF, BIND_ENC_LEN, BIND_MIC_LEN, pkt.session, pkt.pktCtr, CRYPTO_DOMAIN_DL);
+  // BIND: эпоха 0 — привязка к сетке хопов здесь невозможна (приёмник ещё не синхронизирован)
+  sealPacket(txRawBuf, BIND_ENC_OFF, BIND_ENC_LEN, BIND_MIC_LEN, pkt.session, pkt.pktCtr, CRYPTO_DOMAIN_DL, 0);
   irqFlag = false;
   if (radio.startTransmit(txRawBuf, sizeof(pkt)) == RADIOLIB_ERR_NONE) {
     txState   = TX_SENDING;
@@ -738,7 +740,8 @@ void sendNextRcOrCtrlPacket(unsigned long now, bool isCtrl) {
     pkt.pktCtr       = ++txPktCtr;
 
     memcpy(txRawBuf, &pkt, sizeof(pkt));
-    sealPacket(txRawBuf, CTRL_ENC_OFF, CTRL_ENC_LEN, CTRL_MIC_LEN, pkt.session, pkt.pktCtr, CRYPTO_DOMAIN_DL);
+    sealPacket(txRawBuf, CTRL_ENC_OFF, CTRL_ENC_LEN, CTRL_MIC_LEN, pkt.session, pkt.pktCtr,
+               CRYPTO_DOMAIN_DL, (uint32_t)(now / HOP_PERIOD_MS));
     pktLen = sizeof(pkt);
   } else {
     FastRcPacket pkt = {};
@@ -750,7 +753,8 @@ void sendNextRcOrCtrlPacket(unsigned long now, bool isCtrl) {
     pkt.pktCtr  = ++txPktCtr;
 
     memcpy(txRawBuf, &pkt, sizeof(pkt));
-    sealPacket(txRawBuf, FAST_ENC_OFF, FAST_ENC_LEN, FAST_MIC_LEN, pkt.session, pkt.pktCtr, CRYPTO_DOMAIN_DL);
+    sealPacket(txRawBuf, FAST_ENC_OFF, FAST_ENC_LEN, FAST_MIC_LEN, pkt.session, pkt.pktCtr,
+               CRYPTO_DOMAIN_DL, (uint32_t)(now / HOP_PERIOD_MS));
     pktLen = sizeof(pkt);
   }
 
@@ -864,9 +868,11 @@ bool handleTxTelemetryPacket() {
     if (radio.readData(raw, len) == RADIOLIB_ERR_NONE) {
       TelemPacket tp;
       memcpy(&tp, raw, sizeof(tp));
+      uint32_t telemEpoch = 0;
       if ((tp.hdr & PKT_KIND_MASK) == PKT_KIND_TELEM && tp.uid == bindUid &&
-          verifyPacketTag(raw, TELEM_ENC_OFF, TELEM_ENC_LEN, TELEM_MIC_LEN,
-                          tp.session, tp.pktCtr, CRYPTO_DOMAIN_UL)) {
+          verifyPacketTagEpochWin(raw, TELEM_ENC_OFF, TELEM_ENC_LEN, TELEM_MIC_LEN,
+                                  tp.session, tp.pktCtr, CRYPTO_DOMAIN_UL,
+                                  (uint32_t)(millis() / HOP_PERIOD_MS), &telemEpoch)) {
         bool fresh = (!telemHaveSession || tp.session != telemLastSession ||
                       (int32_t)(tp.pktCtr - telemLastCtr) > 0);
         // После перезаписи RX счётчик телеметрии стартует с нового случайного seed —
@@ -891,7 +897,7 @@ bool handleTxTelemetryPacket() {
           telemLastCtr     = tp.pktCtr;
           recordTxTelemResult(true, missed);
 
-          decryptPacketBody(raw, TELEM_ENC_OFF, TELEM_ENC_LEN, tp.session, tp.pktCtr, CRYPTO_DOMAIN_UL);
+          decryptPacketBody(raw, TELEM_ENC_OFF, TELEM_ENC_LEN, tp.session, tp.pktCtr, CRYPTO_DOMAIN_UL, telemEpoch);
           memcpy(&tp, raw, sizeof(tp));
           const unsigned long now = millis();
           lastTelemMs      = now;
@@ -1112,11 +1118,11 @@ void handleRxPacketIrq() {
       resumeRx(); return;
     }
     if (!verifyPacketTag(raw, BIND_ENC_OFF, BIND_ENC_LEN, BIND_MIC_LEN,
-                         pkt.session, pkt.pktCtr, CRYPTO_DOMAIN_DL)) {
+                         pkt.session, pkt.pktCtr, CRYPTO_DOMAIN_DL, 0)) {
       rxMicErrors++; resumeRx(); return;
     }
     if (!acceptRxCounter(pkt.session, pkt.pktCtr, true)) { rxReplayRejects++; resumeRx(); return; }
-    decryptPacketBody((uint8_t*)&pkt, BIND_ENC_OFF, BIND_ENC_LEN, pkt.session, pkt.pktCtr, CRYPTO_DOMAIN_DL);
+    decryptPacketBody((uint8_t*)&pkt, BIND_ENC_OFF, BIND_ENC_LEN, pkt.session, pkt.pktCtr, CRYPTO_DOMAIN_DL, 0);
 
     cryptoSessionId = pkt.session;
     hopTimeValid    = false;
@@ -1171,8 +1177,10 @@ void handleRxPacketIrq() {
       }
       resumeRx(); return;
     }
-    if (!verifyPacketTag(raw, CTRL_ENC_OFF, CTRL_ENC_LEN, CTRL_MIC_LEN,
-                         pkt.session, pkt.pktCtr, CRYPTO_DOMAIN_DL)) {
+    const uint32_t rxEpoch = hopTimeValid ? (((uint32_t)now + (uint32_t)hsOffset) / HOP_PERIOD_MS) : 0u;
+    uint32_t matchedEpoch  = 0;
+    if (!verifyPacketTagEpochWin(raw, CTRL_ENC_OFF, CTRL_ENC_LEN, CTRL_MIC_LEN,
+                                 pkt.session, pkt.pktCtr, CRYPTO_DOMAIN_DL, rxEpoch, &matchedEpoch)) {
       rxMicErrors++;
       if (rxSyncLocked) afhRateHalf(currentFreqHalfMhz, -35);
       telemFlags |= THREAT_SPOOF;
@@ -1180,7 +1188,8 @@ void handleRxPacketIrq() {
       return;
     }
     if (!acceptRxCounter(pkt.session, pkt.pktCtr, false)) { rxReplayRejects++; resumeRx(); return; }
-    decryptPacketBody((uint8_t*)&pkt, CTRL_ENC_OFF, CTRL_ENC_LEN, pkt.session, pkt.pktCtr, CRYPTO_DOMAIN_DL);
+    decryptPacketBody((uint8_t*)&pkt, CTRL_ENC_OFF, CTRL_ENC_LEN, pkt.session, pkt.pktCtr,
+                      CRYPTO_DOMAIN_DL, matchedEpoch);
     cryptoSessionId = pkt.session;
 
     // Миграция BIND-фразы: CTRL шифруется ТЕКУЩИМ (старым) ключом — принимаем,
@@ -1292,8 +1301,10 @@ void handleRxPacketIrq() {
       }
       resumeRx(); return;
     }
-    if (!verifyPacketTag(raw, FAST_ENC_OFF, FAST_ENC_LEN, FAST_MIC_LEN,
-                         pkt.session, pkt.pktCtr, CRYPTO_DOMAIN_DL)) {
+    const uint32_t rxEpoch = hopTimeValid ? (((uint32_t)now + (uint32_t)hsOffset) / HOP_PERIOD_MS) : 0u;
+    uint32_t matchedEpoch  = 0;
+    if (!verifyPacketTagEpochWin(raw, FAST_ENC_OFF, FAST_ENC_LEN, FAST_MIC_LEN,
+                                 pkt.session, pkt.pktCtr, CRYPTO_DOMAIN_DL, rxEpoch, &matchedEpoch)) {
       rxMicErrors++;
       if (rxSyncLocked) afhRateHalf(currentFreqHalfMhz, -35);
       telemFlags |= THREAT_SPOOF;
@@ -1301,7 +1312,8 @@ void handleRxPacketIrq() {
       return;
     }
     if (!acceptRxCounter(pkt.session, pkt.pktCtr, false)) { rxReplayRejects++; resumeRx(); return; }
-    decryptPacketBody((uint8_t*)&pkt, FAST_ENC_OFF, FAST_ENC_LEN, pkt.session, pkt.pktCtr, CRYPTO_DOMAIN_DL);
+    decryptPacketBody((uint8_t*)&pkt, FAST_ENC_OFF, FAST_ENC_LEN, pkt.session, pkt.pktCtr,
+                      CRYPTO_DOMAIN_DL, matchedEpoch);
     cryptoSessionId = pkt.session;
     memcpy(rcChannelsPacked, pkt.rcPayload, 22);
     if (osdSwitchIdx > 0) {

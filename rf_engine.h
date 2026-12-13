@@ -163,11 +163,14 @@ static inline uint32_t hopPrf32(uint32_t hopSeq) {
   return (uint32_t)(siphash24(msg, sizeof(msg), siphashK0, siphashK1) & 0xFFFFFFFFu);
 }
 
-static inline void makeNonce13(uint8_t nonce[13], uint32_t session, uint32_t pktCtr, uint8_t domain) {
+// Эпоха N = номер хопа (millis/HOP_PERIOD_MS) запечатывания; привязывает пакет
+// к моменту передачи — пакет другой эпохи не верифицируется и не расшифровывается
+static inline void makeNonce13(uint8_t nonce[13], uint32_t session, uint32_t pktCtr,
+                               uint8_t domain, uint32_t epoch) {
   putBe32(&nonce[0], session);
   putBe32(&nonce[4], pktCtr);
   nonce[8] = domain;
-  nonce[9] = 0; nonce[10] = 0; nonce[11] = 0; nonce[12] = 0;
+  putBe32(&nonce[9], epoch);
 }
 
 static inline void ccmCtrBlock(const uint8_t nonce[13], uint16_t counter, uint8_t out[16]) {
@@ -224,29 +227,46 @@ static inline void ccmComputeTag(const uint8_t* hdr, size_t aLen, const uint8_t*
 }
 
 static inline void sealPacket(uint8_t* buf, size_t encOff, size_t encLen, size_t micOff,
-                              uint32_t session, uint32_t ctr, uint8_t domain) {
+                              uint32_t session, uint32_t ctr, uint8_t domain, uint32_t epoch) {
   if (!aesReady) { memset(buf + micOff, 0, CRYPTO_TAG_LEN); return; }
   uint8_t nonce[13];
-  makeNonce13(nonce, session, ctr, domain);
+  makeNonce13(nonce, session, ctr, domain, epoch);
   ccmXorBody(buf + encOff, encLen, nonce);
   ccmComputeTag(buf, encOff, buf + encOff, encLen, nonce, buf + micOff);
 }
 
 static inline bool verifyPacketTag(const uint8_t* buf, size_t encOff, size_t encLen, size_t micOff,
-                                   uint32_t session, uint32_t ctr, uint8_t domain) {
+                                   uint32_t session, uint32_t ctr, uint8_t domain, uint32_t epoch) {
   if (!aesReady) return false;
   uint8_t nonce[13], tag[CRYPTO_TAG_LEN];
-  makeNonce13(nonce, session, ctr, domain);
+  makeNonce13(nonce, session, ctr, domain, epoch);
   ccmComputeTag(buf, encOff, buf + encOff, encLen, nonce, tag);
   uint8_t diff = 0;
   for (size_t i = 0; i < CRYPTO_TAG_LEN; i++) diff |= (uint8_t)(tag[i] ^ buf[micOff + i]);
   return diff == 0;
 }
 
+// Приём: пакет запечатан в эпоху E_tx, а оценка приёмника может уже перейти на E_tx+1
+// (воздушная задержка до ~60 мс на границе эпохи 250 мс). Пробуем E и E-1.
+static inline bool verifyPacketTagEpochWin(const uint8_t* buf, size_t encOff, size_t encLen,
+                                           size_t micOff, uint32_t session, uint32_t ctr,
+                                           uint8_t domain, uint32_t epoch, uint32_t* outEpoch) {
+  if (verifyPacketTag(buf, encOff, encLen, micOff, session, ctr, domain, epoch)) {
+    *outEpoch = epoch;
+    return true;
+  }
+  if (epoch != 0 &&
+      verifyPacketTag(buf, encOff, encLen, micOff, session, ctr, domain, epoch - 1u)) {
+    *outEpoch = epoch - 1u;
+    return true;
+  }
+  return false;
+}
+
 static inline void decryptPacketBody(uint8_t* buf, size_t encOff, size_t encLen,
-                                     uint32_t session, uint32_t ctr, uint8_t domain) {
+                                     uint32_t session, uint32_t ctr, uint8_t domain, uint32_t epoch) {
   uint8_t nonce[13];
-  makeNonce13(nonce, session, ctr, domain);
+  makeNonce13(nonce, session, ctr, domain, epoch);
   ccmXorBody(buf + encOff, encLen, nonce);
 }
 
