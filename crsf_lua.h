@@ -315,6 +315,8 @@ static inline void sendCrsfParamEntry(uint8_t paramId) {
       appendStr("");
       break;
     case 16: { // Команда «Применить»: миграция фразы TX->RX по живому каналу
+      // Семантика COMMAND как у «Bind» (param 6): 0 = свободно, 2 = выполняется.
+      // Значение 1 скрипт ELRS принимает за «уже идёт» и висит в «установке».
       char st[BIND_PHRASE_LEN + 10];
       if (txPhraseMigActive)          snprintf(st, sizeof(st), "Sending...");
       else if (s_phraseDraftLen == 0) snprintf(st, sizeof(st), "(empty)");
@@ -323,7 +325,7 @@ static inline void sendCrsfParamEntry(uint8_t paramId) {
       else                            snprintf(st, sizeof(st), "%s", s_phraseDraft);
       buf[idx++] = CRSF_PARAM_COMMAND;
       appendStr("Phrase Set");
-      buf[idx++] = txPhraseMigActive ? 2 : (uint8_t)(s_phraseDraftLen >= PHRASE_MIN_LEN ? 1 : 0);
+      buf[idx++] = txPhraseMigActive ? 2 : 0;
       buf[idx++] = 50;
       appendStr(st);
       break;
@@ -463,7 +465,7 @@ static inline void handleTxParamWrite(uint8_t paramId, uint16_t val) {
       }
       break;
     case 16: // «Применить»: запустить миграцию фразы TX->RX
-      if (val == 1 && !txPhraseMigActive && s_phraseDraftLen >= PHRASE_MIN_LEN) {
+      if ((val == 1 || val == 2) && !txPhraseMigActive && s_phraseDraftLen >= PHRASE_MIN_LEN) {
         memcpy(txPhraseMig, s_phraseDraft, s_phraseDraftLen + 1);
         txPhraseMig[s_phraseDraftLen] = '\0';
         txPhraseMigStartMs  = millis();
