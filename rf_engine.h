@@ -80,7 +80,7 @@ static inline void deriveCryptoKey() {
   mbedtls_sha256_starts(&ctx, 0);
   static const char salt[] = "LR2021-LINK-AES128";
   mbedtls_sha256_update(&ctx, (const uint8_t*)salt, sizeof(salt) - 1);
-  mbedtls_sha256_update(&ctx, (const uint8_t*)BIND_PHRASE, strlen(BIND_PHRASE));
+  mbedtls_sha256_update(&ctx, (const uint8_t*)bindPhrase, strlen(bindPhrase));
   mbedtls_sha256_finish(&ctx, digest);
   mbedtls_sha256_free(&ctx);
   memcpy(cryptoKey, digest, CRYPTO_KEY_LEN);
