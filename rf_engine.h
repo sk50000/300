@@ -570,9 +570,9 @@ static inline void osdDrawMode1(uint8_t osdFlags, uint8_t osdStatus, uint8_t rxA
   snprintf(raw, sizeof(raw), "TLQ [%s] %3u%%", bar, (unsigned)tlqShow);
   osdWriteIndented((uint8_t)(y0 + 2u), raw, 18);
 
-  // RSSI: шкала -110..-30 дБм (сильный сигнал у -24 дБм — полный столбик)
+  // RSSI: шкала -100..0 дБм (0 дБм — полный столбик, -100 дБм и хуже — пустой)
   {
-    const int rPct = constrain((((int)lastRssi) + 110) * 100 / 80, 0, 100);
+    const int rPct = constrain((int)lastRssi + 100, 0, 100);
     osdMakeHBar(bar, (uint8_t)rPct);
     snprintf(raw, sizeof(raw), "RSS [%s] %4d", bar, (int)lastRssi);
   }
