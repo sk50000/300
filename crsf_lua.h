@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 // crsf_lua.h — CRSF UART, телеметрия LinkStats для FC и Lua-меню EdgeTX/ELRS (16 параметров)
 
 #include "config.h"

@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 // config.h — CRSF <-> Semtech LR2021 (ESP32-S3, Smart-FHSS, Sync 1..4, SpecScan, Auto-Retune, Auto-LR, OSD1/OSD2)
 
 #include <Arduino.h>

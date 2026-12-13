@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 // rf_engine.h — AES-128-CCM-64, SipHash-2-4, Smart-FHSS + Sync 1..4,
 // анализатор спектра (-90..0 dBm) и компактные экраны OSD1 / OSD2 по центру слева с отступом от края
 
