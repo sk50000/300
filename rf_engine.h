@@ -531,37 +531,44 @@ static inline void osdWriteIndented(uint8_t row, const char* text, uint8_t width
   osdWrite(OSD_MARGIN_X, row, buf);
 }
 
-// Горизонтальный столбик OSD1: 10 ячеек, '#' заполнено, '.' пусто (percent 0..100)
-static inline void osdMakeHBar(char out[11], uint8_t percent) {
-  const uint8_t filled = (uint8_t)constrain((int)percent, 0, 100) / 10u;
-  for (uint8_t i = 0; i < 10u; i++) out[i] = (i < filled) ? '#' : '.';
-  out[10] = '\0';
+// Горизонтальный столбик OSD1: 7 ячеек (на 30% уже прежних 10), percent 0..100.
+// С кастомными глифами — графика: сплошной блок (FILL) / тонкий трек (TRACK);
+// без них (NVM не перезаписана) — ASCII '#' заполнено, '.' пусто.
+static inline void osdMakeHBar(char out[8], uint8_t percent) {
+  const uint8_t filled = (uint8_t)(((uint16_t)constrain((int)percent, 0, 100) * 7u + 50u) / 100u);
+  const bool    custom = osdHasCustomGlyphs();
+  for (uint8_t i = 0; i < 7u; i++) {
+    if (i < filled) out[i] = custom ? (char)OSD_SYM_HBAR_FILL  : '#';
+    else            out[i] = custom ? (char)OSD_SYM_HBAR_TRACK : '.';
+  }
+  out[7] = '\0';
 }
 
-// OSD1: по центру слева с отступом 2 символа (7 строк; TLQ/RSSI/SNR — горизонтальные
-// столбики 10 ячеек со значением справа, LQ — текстом в строке частоты)
+// OSD1: по центру слева с отступом 2 символа (7 строк × 18 симв. — компактность на 30%;
+// TLQ/RSSI/SNR — графические горизонтальные столбики 7 ячеек со значением справа)
 static inline void osdDrawMode1(uint8_t osdFlags, uint8_t osdStatus, uint8_t rxAutoMode,
                                 uint16_t afhMask, uint8_t afhGen, uint8_t telemLq) {
+  (void)afhGen;
   const uint8_t totalRows = osdGetRowsCount();
   const uint8_t y0 = (totalRows > 7u) ? (uint8_t)((totalRows - 7u) / 2u) : 0u;
   char raw[28];
-  char bar[11];
+  char bar[8];
 
   const char* stStr = (osdStatus == 2) ? "BND" : ((osdStatus == 1) ? "LNK" : "SCN");
-  snprintf(raw, sizeof(raw), "RX %s %s %s%s%s",
+  snprintf(raw, sizeof(raw), "%s %s %s%s%s",
            stStr, profileName(currentRfProfile),
            (rxAutoMode & AUTO_MODE_BIT_RETUNE) ? "AR " : "",
            (rxAutoMode & (AUTO_MODE_BIT_ALR_LATCH | AUTO_MODE_BIT_ALR_BACK)) ? "AL " : "",
            (rxAutoMode & AUTO_MODE_BIT_SCAN) ? "SC" : "");
-  osdWriteIndented((uint8_t)(y0 + 0u), raw, 25);
+  osdWriteIndented((uint8_t)(y0 + 0u), raw, 18);
 
-  snprintf(raw, sizeof(raw), "FRQ:%5.1f FH:%u/%u LQ:%3u%%",
-           workFreqHalfMhz * 0.5f, fhssWidthMhz, syncFreqCnt, currentLq);
-  osdWriteIndented((uint8_t)(y0 + 1u), raw, 25);
+  snprintf(raw, sizeof(raw), "FRQ:%5.1f FH:%u/%u", workFreqHalfMhz * 0.5f, fhssWidthMhz, syncFreqCnt);
+  osdWriteIndented((uint8_t)(y0 + 1u), raw, 18);
 
-  osdMakeHBar(bar, (osdStatus == 1) ? telemLq : 0u);
-  snprintf(raw, sizeof(raw), "TLQ [%s] %3u%%", bar, (unsigned)((osdStatus == 1) ? telemLq : 0u));
-  osdWriteIndented((uint8_t)(y0 + 2u), raw, 25);
+  const uint8_t tlqShow = (osdStatus == 1) ? telemLq : 0u;
+  osdMakeHBar(bar, tlqShow);
+  snprintf(raw, sizeof(raw), "TLQ [%s] %3u%%", bar, (unsigned)tlqShow);
+  osdWriteIndented((uint8_t)(y0 + 2u), raw, 18);
 
   // RSSI: шкала -110..-30 дБм (сильный сигнал у -24 дБм — полный столбик)
   {
@@ -569,15 +576,15 @@ static inline void osdDrawMode1(uint8_t osdFlags, uint8_t osdStatus, uint8_t rxA
     osdMakeHBar(bar, (uint8_t)rPct);
     snprintf(raw, sizeof(raw), "RSS [%s] %4d", bar, (int)lastRssi);
   }
-  osdWriteIndented((uint8_t)(y0 + 3u), raw, 25);
+  osdWriteIndented((uint8_t)(y0 + 3u), raw, 18);
 
   // SNR: шкала -10..+14 дБ
   {
     const int sPct = constrain((int)((lastSnr + 10.0f) * 100.0f / 24.0f), 0, 100);
     osdMakeHBar(bar, (uint8_t)sPct);
-    snprintf(raw, sizeof(raw), "SNR [%s] %5.1f", bar, lastSnr);
+    snprintf(raw, sizeof(raw), "SNR [%s] %4.1f", bar, lastSnr);
   }
-  osdWriteIndented((uint8_t)(y0 + 4u), raw, 25);
+  osdWriteIndented((uint8_t)(y0 + 4u), raw, 18);
 
   if (!(rxAutoMode & AUTO_MODE_BIT_SCAN)) {
     snprintf(raw, sizeof(raw), "BEST:SCAN OFF");
@@ -586,7 +593,7 @@ static inline void osdDrawMode1(uint8_t osdFlags, uint8_t osdStatus, uint8_t rxA
   } else {
     snprintf(raw, sizeof(raw), "BEST:%5.1f R:%2uM", specBestHalf * 0.5f, specRecWidth);
   }
-  osdWriteIndented((uint8_t)(y0 + 5u), raw, 25);
+  osdWriteIndented((uint8_t)(y0 + 5u), raw, 18);
 
   char thr[16] = {0};
   int n = 0;
@@ -595,12 +602,11 @@ static inline void osdDrawMode1(uint8_t osdFlags, uint8_t osdStatus, uint8_t rxA
   if (osdFlags & THREAT_SPOOF)   n += snprintf(thr + n, sizeof(thr) - n, "SPF ");
   if (osdFlags & THREAT_LOW_SNR) n += snprintf(thr + n, sizeof(thr) - n, "LOW");
   if (n == 0) {
-    snprintf(raw, sizeof(raw), "AFH:%04X G%u %s", afhMask, afhGen,
-             osdStatus == 1 ? "OK" : (osdStatus == 2 ? "BND" : "---"));
+    snprintf(raw, sizeof(raw), "AFH:%04X LQ:%3u%%", afhMask, currentLq);
   } else {
     snprintf(raw, sizeof(raw), "! %s!", thr);
   }
-  osdWriteIndented((uint8_t)(y0 + 6u), raw, 25);
+  osdWriteIndented((uint8_t)(y0 + 6u), raw, 18);
 }
 
 // OSD2: уменьшенный на 30% по ширине анализатор спектра (13 столбиков + 4 симв. шкалы = 17 симв. ширины),
