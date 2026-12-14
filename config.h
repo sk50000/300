@@ -318,6 +318,11 @@ static inline const char* profileName(RfProfile p) { return (p == PROF_LR) ? "LR
 
 #define CRYPTO_KEY_LEN   16
 #define CRYPTO_TAG_LEN   8
+
+// Итерации PBKDF2-HMAC-SHA256 при выводе ключа и uid из BIND-фразы:
+// офлайн-перебор фразы дорожает во ~100000 раз против одиночного SHA-256.
+// Время вывода логируется при старте; при долгой загрузке значение можно снизить.
+#define KDF_PBKDF2_ITERS 100000
 #define CRYPTO_DOMAIN_DL 0
 #define CRYPTO_DOMAIN_UL 1
 
@@ -513,12 +518,4 @@ static inline void initHardwareWatchdog() {
   wdtInitialized = true;
 }
 
-static inline void computeBindUid() {
-  uint32_t hash = 2166136261UL;
-  const char* p = bindPhrase;
-  while (*p) {
-    hash ^= (uint8_t)(*p++);
-    hash *= 16777619UL;
-  }
-  bindUid = (hash != 0) ? hash : 0x4A91C7E2UL;
-}
+

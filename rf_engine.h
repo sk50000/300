@@ -1,5 +1,5 @@
 #pragma once
-// rf_engine.h — AES-128-CCM-64, SipHash-2-4, Smart-FHSS + Sync 1..4,
+// rf_engine.h — PBKDF2-HMAC-SHA256 (ключ+uid из фразы), AES-128-CCM-64, SipHash-2-4, Smart-FHSS + Sync 1..4,
 // анализатор спектра (-90..0 dBm) и компактные экраны OSD1 / OSD2 по центру слева с отступом от края
 
 #include "config.h"
@@ -7,6 +7,7 @@
 
 #include <mbedtls/aes.h>
 #include <mbedtls/sha256.h>
+#include <mbedtls/md.h>
 
 extern bool radioOk;
 
@@ -73,20 +74,54 @@ static uint8_t  cryptoKey[CRYPTO_KEY_LEN];
 static bool     aesReady  = false;
 static uint64_t siphashK0 = 0, siphashK1 = 0;
 
-static inline void deriveCryptoKey() {
-  uint8_t digest[32];
-  mbedtls_sha256_context ctx;
-  mbedtls_sha256_init(&ctx);
-  mbedtls_sha256_starts(&ctx, 0);
-  static const char salt[] = "LR2021-LINK-AES128";
-  mbedtls_sha256_update(&ctx, (const uint8_t*)salt, sizeof(salt) - 1);
-  mbedtls_sha256_update(&ctx, (const uint8_t*)bindPhrase, strlen(bindPhrase));
-  mbedtls_sha256_finish(&ctx, digest);
-  mbedtls_sha256_free(&ctx);
-  memcpy(cryptoKey, digest, CRYPTO_KEY_LEN);
+// PBKDF2-HMAC-SHA256 (RFC 8018), один блок выхода (32 байта): out = U_c,
+// где U_1 = HMAC(pw, salt||BE32(1)), U_j = HMAC(pw, U_{j-1}). Цепочка HMAC
+// последовательна — распараллеливание и «пропуск итераций» невозможны.
+static inline void pbkdf2Sha256Block(const uint8_t* pw, size_t pwLen,
+                                     const uint8_t* salt, size_t saltLen,
+                                     uint32_t iters, uint8_t out[32]) {
+  mbedtls_md_context_t ctx;
+  const mbedtls_md_info_t* md = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+  mbedtls_md_init(&ctx);
+  mbedtls_md_setup(&ctx, md, 1); // 1 = HMAC-режим
+  uint8_t a[32];
+  static const uint8_t be4One[4] = { 0, 0, 0, 1 };
+  mbedtls_md_hmac_starts(&ctx, pw, pwLen);
+  mbedtls_md_hmac_update(&ctx, salt, saltLen);
+  mbedtls_md_hmac_update(&ctx, be4One, 4);
+  mbedtls_md_hmac_finish(&ctx, a);                    // U1
+  for (uint32_t i = 1; i < iters; i++) {              // U2..Uc
+    mbedtls_md_hmac_reset(&ctx);
+    mbedtls_md_hmac_update(&ctx, a, 32);
+    mbedtls_md_hmac_finish(&ctx, a);
+    if ((i & 0x3FFu) == 0) esp_task_wdt_reset();      // страховка, если WDT уже активен
+  }
+  mbedtls_md_free(&ctx);
+  memcpy(out, a, 32);
+}
+
+// Единый вывод секрета сети: PBKDF2(фраза, соль-v2, KDF_PBKDF2_ITERS) ->
+// cryptoKey[0..15] (AES-128) и bindUid = BE32(out[16..19]). uid открыт в эфире,
+// поэтому он обязан быть производным от растянутого секрета — иначе перебор
+// фразы сводился бы к дешёвой сверке быстрым FNV-хэшем в обход PBKDF2.
+// Соль «-v2» отделяет схему от старой (однократный SHA-256): узлы со старой прошивкой
+// не свяжутся (у них другой uid и ключ) — обновлять TX и RX одновременно.
+static inline void deriveCryptoSecrets() {
+  const unsigned long t0 = millis();
+  uint8_t out[32];
+  static const char salt[] = "LR2021-LINK-AES128-v2";
+  pbkdf2Sha256Block((const uint8_t*)bindPhrase, strlen(bindPhrase),
+                    (const uint8_t*)salt, sizeof(salt) - 1,
+                    KDF_PBKDF2_ITERS, out);
+  memcpy(cryptoKey, out, CRYPTO_KEY_LEN);
+  const uint32_t uid = ((uint32_t)out[16] << 24) | ((uint32_t)out[17] << 16) |
+                       ((uint32_t)out[18] << 8)  |  (uint32_t)out[19];
+  bindUid = (uid != 0) ? uid : 0x4A91C7E2UL;
   mbedtls_aes_init(&aesCtx);
   aesReady = (mbedtls_aes_setkey_enc(&aesCtx, cryptoKey, CRYPTO_KEY_LEN * 8) == 0);
-  Serial.printf("[CRYPTO] AES-128: %s\n", aesReady ? "OK" : "ОШИБКА");
+  Serial.printf("[CRYPTO] PBKDF2-HMAC-SHA256 iters:%u time:%lums AES-128: %s uid:%08lX\n",
+                (unsigned)KDF_PBKDF2_ITERS, millis() - t0,
+                aesReady ? "OK" : "ОШИБКА", (unsigned long)bindUid);
 }
 
 static inline void aesEncryptBlock(const uint8_t in[16], uint8_t out[16]) {

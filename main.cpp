@@ -696,8 +696,7 @@ void sendNextRcOrCtrlPacket(unsigned long now, bool isCtrl) {
       bindPhrase[BIND_PHRASE_LEN - 1] = '\0';
       txPhraseMigActive = false;
       saveSettingsToNvs();
-      computeBindUid();
-      deriveCryptoKey();
+      deriveCryptoSecrets();
       deriveHopPrfKey();
       Serial.printf("[TX PHR] Фраза применена: %s, UID %08lX\n",
                     bindPhrase, (unsigned long)bindUid);
@@ -1427,8 +1426,7 @@ void updateRxRadioLoop() {
       bindPhrase[BIND_PHRASE_LEN - 1] = '\0';
       telemFlags &= (uint8_t)~TELEM_FLAG_PHRASE_OK;
       saveSettingsToNvs();
-      computeBindUid();
-      deriveCryptoKey();
+      deriveCryptoSecrets();
       deriveHopPrfKey();
       Serial.printf("[RX PHR] Фраза применена: %s, UID %08lX\n",
                     bindPhrase, (unsigned long)bindUid);
@@ -1752,8 +1750,7 @@ void setup() {
   radioSPI.begin(PIN_SPI_SCK, PIN_SPI_MISO, PIN_SPI_MOSI);
   nvsPrefs.begin("lr2021s3", false);
   loadSettingsFromNvs();
-  computeBindUid();
-  deriveCryptoKey();
+  deriveCryptoSecrets();
   cryptoSessionId = esp_random();
   if (cryptoSessionId == 0) cryptoSessionId = 0x4C523230UL;
   deriveHopPrfKey();
